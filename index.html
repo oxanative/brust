@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>15×15 ブロックパズル</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:'Segoe UI','Hiragino Sans',sans-serif;background:#0f172a;color:#e2e8f0;min-height:100vh;display:flex;justify-content:center;padding:20px 12px}
+main{max-width:760px;width:100%}
+h1{text-align:center;margin:0 0 8px;font-size:clamp(22px,5vw,34px)}
+.rule{font-size:14px;line-height:1.6;color:#cbd5e1;text-align:center;margin:0 0 14px}
+.panel{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-bottom:14px}
+.stat{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px 14px;text-align:center;min-width:110px}
+.stat b{display:block;font-size:22px;margin-top:4px}
+.stat span{font-size:12px;color:#94a3b8}
+#board{width:min(92vw,560px);height:min(92vw,560px);margin:0 auto;display:grid;grid-template-columns:repeat(15,1fr);grid-template-rows:repeat(15,1fr);background:#334155;border:2px solid #64748b;border-radius:8px;overflow:hidden;touch-action:manipulation;position:relative}
+.cell{border:1px solid rgba(255,255,255,.08);cursor:pointer}
+.cell.c0{background:linear-gradient(135deg,#f87171 0%,#ef4444 55%,#b91c1c 100%)}
+.cell.c1{background:linear-gradient(135deg,#4ade80 0%,#22c55e 55%,#15803d 100%)}
+.cell.c2{background:linear-gradient(135deg,#60a5fa 0%,#3b82f6 55%,#1d4ed8 100%)}
+.cell.c3{background:linear-gradient(135deg,#facc15 0%,#eab308 55%,#a16207 100%)}
+.cell.bomb{background:#ffffff;color:#111827;font-size:22px;display:flex;align-items:center;justify-content:center;border:1px solid #334155}
+.cell.star{display:flex;align-items:center;justify-content:center;font-size:24px;text-shadow:0 0 4px rgba(0,0,0,.5)}
+.cell.preview{outline:3px solid #facc15;outline-offset:-3px}
+.cell.selected{outline:3px solid #fff;outline-offset:-3px;filter:brightness(1.35)}
+.cell.exploding{animation:pop .25s ease forwards}
+.cell.blinking{animation:blink .25s ease-in-out 2}
+@keyframes blink{0%,100%{opacity:1; filter:none}50%{opacity:.25; filter:brightness(2)}}
+@keyframes pop{0%{transform:scale(1);opacity:1}40%{transform:scale(1.25);opacity:1;filter:brightness(1.6)}100%{transform:scale(0);opacity:0;filter:brightness(2)}}
+#fx{position:absolute;inset:0;pointer-events:none;z-index:5;overflow:hidden}
+.particle{position:absolute;width:9px;height:9px;border-radius:2px;pointer-events:none}
+.buttons{display:flex;gap:10px;justify-content:center;margin-top:14px;flex-wrap:wrap}
+button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:15px;cursor:pointer}
+button:hover{filter:brightness(1.15)}
+#message{text-align:center;min-height:24px;margin-top:12px;font-weight:700}
+.legend{display:flex;gap:12px;justify-content:center;margin-top:10px;font-size:13px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;margin-right:5px}
+</style>
+</head>
+<body>
+<main>
+<h1>🎲 15×15 ブロックパズル</h1>
+<p class="rule">盤面は赤・緑・青・黄の4色でランダムに配置されています。ブロックをタップすると、<b>上下左右に隣り合った同じ色のブロックすべて</b>が消えます。消えた分は下にスライドし、上から新しいブロックが追加されます。<b>5つ以上消すとクリックした位置に爆弾💣が追加</b>され、爆弾をタップすると周囲（3×3）が爆発します。周囲のブロックを消すと隣接する爆弾も連鎖で爆発します。<b>10個以上消すと、同じ色の星⭐ブロックが追加</b>され、それをタップすると画面上の同色ブロックすべてが爆弾に置き換わります。</p>
+<div class="panel">
+<div class="stat"><span>スコア</span><b id="score">0</b></div>
+<div class="stat"><span>消したブロック</span><b id="cleared">0</b></div>
+<div class="stat"><span>タップ回数</span><b id="taps">0</b></div>
+<div class="stat"><span>最大グループ</span><b id="maxGroup">0</b></div>
+</div>
+<div id="board" aria-label="15x15盤面"></div>
+<div class="buttons"><button id="restartBtn">↺ リスタート</button></div>
+<p id="message">ブロックをタップして、同じ色のグループを消そう！</p>
+<div class="legend"><span><i style="background:#ef4444"></i>赤</span><span><i style="background:#22c55e"></i>緑</span><span><i style="background:#3b82f6"></i>青</span><span><i style="background:#eab308"></i>黄</span></div>
+</main>
+<script>
+const SIZE=15;
+const boardEl=document.getElementById('board');
+const messageEl=document.getElementById('message');
+let board=[], score=0, cleared=0, taps=0, maxGroup=0;
+let activeCount=0, pendingRemoved=new Set(), pendingBombPos=null, pendingMakeType=null, pendingStarColor=0, claimedBombs=new Set();
+const blockSound=new Audio('block.mp3');
+const bombSound=new Audio('bomb.mp3');
+const starSound=new Audio('star.mp3');
+function playSound(audio){ try{ audio.currentTime=0; audio.play(); }catch(e){} }
+const randomColor=()=>Math.floor(Math.random()*4);
+function initBoard(){board=Array.from({length:SIZE},()=>Array.from({length:SIZE},randomColor));}
+function renderBoard(){
+ boardEl.innerHTML='';
+ for(let y=0;y<SIZE;y++)for(let x=0;x<SIZE;x++){
+  const d=document.createElement('div');
+  if(board[y][x]===-1){ d.className='cell bomb'; d.textContent='💣'; }
+  else if(board[y][x]>=5){ d.className='cell c'+(board[y][x]-5)+' star'; d.textContent='⭐'; }
+  else d.className='cell c'+board[y][x];
+  d.dataset.x=x; d.dataset.y=y;
+  boardEl.appendChild(d);
+ }
+ const fx=document.createElement('div'); fx.id='fx'; boardEl.appendChild(fx);
+}
+function animateFall(moves,newCells,fillCounts){
+ const cellH=boardEl.getBoundingClientRect().height/SIZE;
+ const FALL_MS=1000;
+ const start=(el,delay=0)=>{
+  void el.offsetHeight;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+   el.style.transition=`transform ${FALL_MS}ms cubic-bezier(.2,.6,.3,1) ${delay}ms`;
+   el.style.transform='translateY(0)';
+  }));
+ };
+ moves.forEach((shift,key)=>{
+  const [x,y]=key.split(',').map(Number);
+  const el=boardEl.children[y*SIZE+x];
+  el.style.transform=`translateY(${-shift*cellH}px)`;
+  start(el);
+ });
+ newCells.forEach(key=>{
+  const [x,y]=key.split(',').map(Number);
+  const fill=fillCounts.get(x)||0;
+  const el=boardEl.children[y*SIZE+x];
+  // 空き数分だけ盤上の位置から入る（固定3マスではなく）
+  el.style.transform=`translateY(${-fill*cellH}px)`;
+  // 上の行から順に少しずつ遅れて入る
+  start(el,(fill-y)*60);
+ });
+ return FALL_MS+Math.max(0,...fillCounts.values())*60;
+}
+const COLOR_HEX=['#ef4444','#22c55e','#3b82f6','#eab308'];
+const COLOR_NAMES=['赤','緑','青','黄'];
+const BOMB_HEX='#facc15';
+function burstFireworks(group){
+ const fx=document.getElementById('fx'); if(!fx) return;
+ const rect=boardEl.getBoundingClientRect();
+ group.forEach(([x,y])=>{
+  const cx=x*rect.width/SIZE+rect.width/SIZE/2, cy=y*rect.height/SIZE+rect.height/SIZE/2;
+  const count=14+Math.floor(Math.random()*6);
+  for(let i=0;i<count;i++){
+   const p=document.createElement('span');
+   p.className='particle';
+   p.style.background=board[y][x]===-1?BOMB_HEX:COLOR_HEX[board[y][x]>=5?board[y][x]-5:board[y][x]];
+   p.style.left=cx+'px'; p.style.top=cy+'px';
+   fx.appendChild(p);
+   const angle=Math.random()*Math.PI*2, dist=25+Math.random()*55;
+   const spin=(Math.random()*360-180);
+   const anim=p.animate([
+     {transform:'translate(0,0) scale(1) rotate(0deg)',opacity:1},
+     {transform:`translate(${Math.cos(angle)*dist}px,${Math.sin(angle)*dist}px) scale(.15) rotate(${spin}deg)`,opacity:0}
+   ],{duration:400+Math.random()*250,easing:'cubic-bezier(.15,.7,.3,1)'});
+   anim.onfinish=()=>p.remove();
+  }
+ });
+}
+function findGroup(x,y){
+ const color=board[y][x], seen=new Set(), stack=[[x,y]], group=[];
+ while(stack.length){
+  const [cx,cy]=stack.pop(), key=cy*SIZE+cx;
+  if(seen.has(key)||board[cy][cx]!==color) continue;
+  seen.add(key); group.push([cx,cy]);
+  [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dx,dy])=>{
+   const nx=cx+dx, ny=cy+dy;
+   if(nx>=0&&nx<SIZE&&ny>=0&&ny<SIZE&&!seen.has(ny*SIZE+nx)) stack.push([nx,ny]);
+  });
+ }
+ return group;
+}
+function neighbors8(x,y){
+ const out=[];
+ for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+  if(dx===0&&dy===0) continue;
+  const nx=x+dx, ny=y+dy;
+  if(nx>=0&&nx<SIZE&&ny>=0&&ny<SIZE) out.push([nx,ny]);
+ }
+ return out;
+}
+function expandRemoval(initial){
+ const removed=new Set(initial.map(([x,y])=>y*SIZE+x));
+ const queue=[...initial];
+ while(queue.length){
+  const [x,y]=queue.pop();
+  for(const [nx,ny] of neighbors8(x,y)){
+   if(board[ny][nx]===-1 && !removed.has(ny*SIZE+nx)){
+    removed.add(ny*SIZE+nx); queue.push([nx,ny]);
+    for(const [ax,ay] of neighbors8(nx,ny)){
+     if(!removed.has(ay*SIZE+ax)){ removed.add(ay*SIZE+ax); queue.push([ax,ay]); }
+    }
+   }
+  }
+ }
+ return removed;
+}
+function highlight(group,cls){group.forEach(([x,y])=>boardEl.children[y*SIZE+x].classList.add(cls));}
+function updateStats(){
+ document.getElementById('score').textContent=score;
+ document.getElementById('cleared').textContent=cleared;
+ document.getElementById('taps').textContent=taps;
+ document.getElementById('maxGroup').textContent=maxGroup;
+}
+
+function applyGravity(removed,clicked,makeType,starColor){
+ const newCells=new Set(); const moves=new Map(); const fillCounts=new Map();
+ for(let x=0;x<SIZE;x++){
+  const remaining=[];
+  for(let y=0;y<SIZE;y++) if(!removed.has(y*SIZE+x)) remaining.push({color:board[y][x], oldY:y});
+  const fillCount=SIZE-remaining.length;
+  fillCounts.set(x,fillCount);
+  for(let i=0;i<fillCount;i++) newCells.add(`${x},${i}`);
+  for(let y=0;y<SIZE;y++){
+   if(y<fillCount) board[y][x]=randomColor();
+   else{ board[y][x]=remaining[y-fillCount].color; moves.set(`${x},${y}`, y-remaining[y-fillCount].oldY); }
+  }
+ }
+ if(makeType==='bomb') board[clicked.y][clicked.x]=-1;
+ else if(makeType==='star') board[clicked.y][clicked.x]=5+starColor;
+ renderBoard();
+ return animateFall(moves,newCells,fillCounts);
+}
+function doStar(x,y){
+ playSound(starSound);
+ const color=board[y][x]-5;
+ // 星自身も爆弾に置き換える
+ board[y][x]=-1; score+=10; updateStats(); renderBoard();
+ const targets=[];
+ for(let yy=0;yy<SIZE;yy++)for(let xx=0;xx<SIZE;xx++) if(board[yy][xx]===color) targets.push([xx,yy,Math.abs(xx-x)+Math.abs(yy-y)]);
+ targets.sort((a,b)=>a[2]-b[2]);
+ messageEl.textContent=`${COLOR_NAMES[color]}のブロック${targets.length}個を爆弾に置き換えています…`;
+ // 距離が遠いほど遅れて爆弾に変わる
+ targets.forEach(([xx,yy,dist])=>{
+  setTimeout(()=>{
+   if(board[yy][xx]===color){ board[yy][xx]=-1; score+=10; updateStats(); renderBoard(); }
+  },dist*80);
+ });
+}
+function findAdjacentBombs(removedAll){
+ const found=[];
+ for(const k of removedAll){
+  const cx=k%SIZE, cy=Math.floor(k/SIZE);
+  for(const [nx,ny] of neighbors8(cx,cy)){
+   if(board[ny][nx]===-1 && !removedAll.has(ny*SIZE+nx) && !found.some(([a,b])=>a===nx&&b===ny)) found.push([nx,ny]);
+  }
+ }
+ return found;
+}
+function bombNewPos(bx,by,removed){
+ let shift=0;
+ for(let y=by+1;y<SIZE;y++) if(removed.has(y*SIZE+bx)) shift++;
+ return [bx,by+shift];
+}
+function findChainBombs(stageRemoved,clicked){
+ const found=[];
+ const add=(nx,ny)=>{ if(board[ny][nx]===-1 && !(nx===clicked.x&&ny===clicked.y) && !found.some(([a,b])=>a===nx&&b===ny)) found.push([nx,ny]); };
+ // 爆発範囲内にあった爆弾（クリックした爆弾以外）
+ stageRemoved.forEach(k=>add(k%SIZE,Math.floor(k/SIZE)));
+ // 消去セルに隣接する爆弾
+ stageRemoved.forEach(k=>neighbors8(k%SIZE,Math.floor(k/SIZE)).forEach(([nx,ny])=>add(nx,ny)));
+ return found;
+}
+function finishProcess(removedAll,clicked,makeType,starColor){
+ activeCount--;
+ if(activeCount>0) return;
+ const removed=pendingRemoved;
+ pendingRemoved=new Set(); claimedBombs=new Set();
+ const pos=pendingBombPos, type=pendingMakeType, sc=pendingStarColor;
+ pendingBombPos=null; pendingMakeType=null;
+ applyGravity(removed,pos,type,sc);
+}
+function processStage(cells,removedAll,clicked,makeType,starColor,first){
+ highlight(cells,'selected');
+ messageEl.textContent=first?'爆弾が爆発！':`${cells.length}個のブロックを消去！`;
+ setTimeout(()=>{
+  // 爆発する爆弾は少し点滅させる
+  cells.forEach(([cx,cy])=>{ if(board[cy][cx]===-1){ const el=boardEl.children[cy*SIZE+cx]; if(el) el.classList.add('blinking'); } });
+  setTimeout(()=>{
+   document.querySelectorAll('.cell.blinking').forEach(c=>c.classList.remove('blinking'));
+   playSound(cells.some(([cx,cy])=>board[cy][cx]===-1)?bombSound:blockSound);
+   highlight(cells,'exploding'); burstFireworks(cells);
+  },250);
+  setTimeout(()=>{
+   cleared+=cells.length; maxGroup=Math.max(maxGroup,cells.length);
+   score+=cells.length*10+(cells.length-2)*5;
+   updateStats();
+   const stageRemoved=new Set(cells.map(([cx,cy])=>cy*SIZE+cx));
+   stageRemoved.forEach(k=>{ removedAll.add(k); pendingRemoved.add(k); });
+   if(makeType && !pendingMakeType){ pendingMakeType=makeType; pendingBombPos=clicked; pendingStarColor=starColor; }
+   const nextBombs=findChainBombs(stageRemoved,clicked);
+   const next=[];
+   nextBombs.forEach(([bx,by])=>{
+    if(!removedAll.has(by*SIZE+bx)) next.push([bx,by]);
+    neighbors8(bx,by).forEach(([ax,ay])=>{ if(!removedAll.has(ay*SIZE+ax)) next.push([ax,ay]); });
+   });
+   if(nextBombs.length && next.length){
+    nextBombs.forEach(([bx,by])=>claimedBombs.add(by*SIZE+bx));
+    messageEl.textContent='連鎖爆発！';
+    setTimeout(()=>{
+     const uniq=[...new Set(next.map(p=>`${p[0]},${p[1]}`))].map(k=>k.split(',').map(Number));
+     if(uniq.length) processStage(uniq,removedAll,clicked,null,0,false);
+     else finishProcess(removedAll,clicked,makeType,starColor);
+    },50);
+   } else finishProcess(removedAll,clicked,makeType,starColor);
+  },250);
+ },250);
+}
+function tapCell(x,y){
+ if(board[y][x]===-1 && claimedBombs.has(y*SIZE+x)) return;
+ if(board[y][x]>=5){ taps++; updateStats(); doStar(x,y); return; }
+ taps++; updateStats();
+ const isBomb=board[y][x]===-1;
+ if(isBomb) claimedBombs.add(y*SIZE+x);
+ let initial, makeType=null, starColor=0;
+ if(isBomb){
+  initial=[[x,y],...neighbors8(x,y)];
+ } else {
+  const group=findGroup(x,y);
+  if(group.length<2){
+   messageEl.textContent='隣り合った同じ色のブロックがありません。';
+   return;
+  }
+  initial=group;
+  if(group.length>=10){ makeType='star'; starColor=board[y][x]; }
+  else if(group.length>=5) makeType='bomb';
+ }
+ const removedAll=new Set();
+ activeCount++;
+ processStage(initial,removedAll,{x,y},makeType,starColor,isBomb);
+}
+boardEl.addEventListener('click',e=>{
+ const cell=e.target.closest('.cell');
+ if(cell) tapCell(+cell.dataset.x,+cell.dataset.y);
+});
+boardEl.addEventListener('mouseover',e=>{
+ const cell=e.target.closest('.cell');
+ document.querySelectorAll('.cell.preview').forEach(c=>c.classList.remove('preview'));
+ if(cell){
+  const cx=+cell.dataset.x, cy=+cell.dataset.y;
+  highlight(board[cy][cx]===-1?[[cx,cy],...neighbors8(cx,cy)]:findGroup(cx,cy),'preview');
+ }
+});
+boardEl.addEventListener('mouseleave',()=>document.querySelectorAll('.cell.preview').forEach(c=>c.classList.remove('preview')));
+document.getElementById('restartBtn').addEventListener('click',()=>{
+ score=cleared=taps=maxGroup=0; activeCount=0; pendingRemoved=new Set(); pendingBombPos=null; pendingMakeType=null; pendingStarColor=0; claimedBombs=new Set();
+ messageEl.textContent='ブロックをタップして、同じ色のグループを消そう！';
+ initBoard(); renderBoard(); updateStats();
+});
+initBoard(); renderBoard(); updateStats();
+</script>
+</body>
+</html>
+
